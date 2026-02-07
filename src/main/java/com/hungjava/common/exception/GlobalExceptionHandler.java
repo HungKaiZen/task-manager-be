@@ -3,6 +3,7 @@ package com.hungjava.common.exception;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.context.support.DefaultMessageSourceResolvable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -13,9 +14,11 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +29,7 @@ import static org.springframework.http.HttpStatus.UNAUTHORIZED;
 public class GlobalExceptionHandler {
 
     /*
-     * Handle exception when validate data 404(@PathVariable, @RequestBody, @RequestParam)
+     * Handle exception when validate data 400(@PathVariable, @RequestBody, @RequestParam)
      * @param e
      * @param request
      * @return responseError
@@ -37,9 +40,9 @@ public class GlobalExceptionHandler {
             ConstraintViolationException.class,
             IllegalArgumentException.class
     })
-    public ErrorResponse handleValidationException(Exception e, WebRequest request) {
+    public ResponseEntity<ErrorResponse> handleValidationException(Exception e, WebRequest request) {
         ErrorResponse errorResponse = new ErrorResponse();
-        errorResponse.setTimestamp(new Date());
+        errorResponse.setTimestamp(Instant.now());
         errorResponse.setStatus(HttpStatus.BAD_REQUEST.value());
         errorResponse.setPath(request.getDescription(false).replace("uri=", ""));
 
@@ -56,7 +59,7 @@ public class GlobalExceptionHandler {
             errorResponse.setError("Invalid Data");
         }
 
-        return errorResponse;
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse);
     }
 
     /*
@@ -70,9 +73,9 @@ public class GlobalExceptionHandler {
             BadCredentialsException.class,
             VerificationException.class
     })
-    public ErrorResponse handleInternalAuthenticationServiceException(Exception e, WebRequest request) {
+    public ResponseEntity<ErrorResponse> handleInternalAuthenticationServiceException(Exception e, WebRequest request) {
         ErrorResponse responseError = new ErrorResponse();
-        responseError.setTimestamp(new Date());
+        responseError.setTimestamp(Instant.now());
         responseError.setStatus(UNAUTHORIZED.value());
         responseError.setPath(request.getDescription(false).replace("uri=", ""));
 
@@ -87,18 +90,39 @@ public class GlobalExceptionHandler {
             responseError.setError("Verification Failed");
         }
 
-        return responseError;
+//        return ResponseEntity.status(UNAUTHORIZED).body(responseError);
+        return ResponseEntity.ok(responseError);
     }
 
 
     @ExceptionHandler(SessionRevokedException.class)
-    public ResponseEntity<?> handleSessionRevoked(SessionRevokedException ex) {
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
-                "errorCode", "SESSION_REVOKED",
-                "message", "Your session has been revoked. Please login again."
-        ));
+    public ResponseEntity<ErrorResponse> handleSessionRevoked(SessionRevokedException ex, WebRequest request) {
+        ErrorResponse error = new ErrorResponse(
+                Instant.now(),
+                HttpStatus.UNAUTHORIZED.value(),
+                request.getDescription(false).replace("uri=", ""),
+                "Your session has been revoked. Please login again.",
+                "SESSION_REVOKED",
+                null,
+                null
+        );
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(error);
     }
 
+
+    @ExceptionHandler(DeviceVerificationRequiredException.class)
+    public ResponseEntity<ErrorResponse> handleDeviceVerification(Exception e, WebRequest request) {
+        ErrorResponse error = new ErrorResponse(
+                Instant.now(),
+                HttpStatus.ACCEPTED.value(),
+                request.getDescription(false).replace("uri=", ""),
+                e.getMessage(),
+                "DEVICE_VERIFICATION_REQUIRED",
+                null,
+                null
+        );
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(error);
+    }
 
 
 
@@ -109,15 +133,15 @@ public class GlobalExceptionHandler {
      * @return responseError
      * */
     @ExceptionHandler({AccessDeniedException.class})
-    public ErrorResponse handleAccessDeniedException(AccessDeniedException e, WebRequest request) {
+    public ResponseEntity<ErrorResponse> handleAccessDeniedException(AccessDeniedException e, WebRequest request) {
         ErrorResponse responseError = new ErrorResponse();
-        responseError.setTimestamp(new Date());
+        responseError.setTimestamp(Instant.now());
         responseError.setStatus(HttpStatus.FORBIDDEN.value());
         responseError.setPath(request.getDescription(false).replace("uri=", ""));
         responseError.setMessage(e.getMessage());
         responseError.setError("Access Denied");
 
-        return responseError;
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(responseError);
     }
 
     /*
@@ -127,15 +151,15 @@ public class GlobalExceptionHandler {
      * @return responseError
      * */
     @ExceptionHandler(LockedException.class)
-    public ErrorResponse handleLockedException(LockedException e, WebRequest request) {
+    public ResponseEntity<ErrorResponse> handleLockedException(LockedException e, WebRequest request) {
         ErrorResponse responseError = new ErrorResponse();
-        responseError.setTimestamp(new Date());
+        responseError.setTimestamp(Instant.now());
         responseError.setStatus(HttpStatus.FORBIDDEN.value());
         responseError.setPath(request.getDescription(false).replace("uri=", ""));
         responseError.setError("Account Locked");
         responseError.setMessage(e.getMessage());
-        responseError.setRemainingSeconds(e.getRemainingSeconds());
-        return responseError;
+        responseError.setRemainingMinutes(e.getRemainingMinutes());
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(responseError);
     }
 
 
@@ -148,15 +172,15 @@ public class GlobalExceptionHandler {
      * @return responseError
      * */
     @ExceptionHandler(ResourceNotFoundException.class)
-    public ErrorResponse handleResourceNotFoundException(ResourceNotFoundException e, WebRequest request) {
+    public ResponseEntity<ErrorResponse> handleResourceNotFoundException(ResourceNotFoundException e, WebRequest request) {
         ErrorResponse responseError = new ErrorResponse();
-        responseError.setTimestamp(new Date());
+        responseError.setTimestamp(Instant.now());
         responseError.setStatus(HttpStatus.NOT_FOUND.value());
         responseError.setPath(request.getDescription(false).replace("uri=", ""));
         responseError.setError(e.getMessage());
         responseError.setMessage("Resource not found");
 
-        return responseError;
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(responseError);
     }
 
     /*
@@ -166,15 +190,15 @@ public class GlobalExceptionHandler {
      * @return responseError
      * */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
-    public ErrorResponse handleMethodNotAllowedException(HttpRequestMethodNotSupportedException e, WebRequest request) {
+    public ResponseEntity<ErrorResponse> handleMethodNotAllowedException(HttpRequestMethodNotSupportedException e, WebRequest request) {
         ErrorResponse responseError = new ErrorResponse();
-        responseError.setTimestamp(new Date());
+        responseError.setTimestamp(Instant.now());
         responseError.setStatus(HttpStatus.METHOD_NOT_ALLOWED.value());
         responseError.setPath(request.getDescription(false).replace("uri=", ""));
         responseError.setError(e.getMessage() + " for this endpoint");
         responseError.setMessage("Method not allowed");
 
-        return responseError;
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).body(responseError);
     }
 
     /*
@@ -184,16 +208,34 @@ public class GlobalExceptionHandler {
      * @return responseError
      * */
     @ExceptionHandler(DuplicateKeyException.class)
-    public ErrorResponse handleDuplicateKeyException(DuplicateKeyException e, WebRequest request) {
+    public ResponseEntity<ErrorResponse> handleDuplicateKeyException(DuplicateKeyException e, WebRequest request) {
         ErrorResponse responseError = new ErrorResponse();
-        responseError.setTimestamp(new Date());
+        responseError.setTimestamp(Instant.now());
         responseError.setStatus(HttpStatus.CONFLICT.value());
         responseError.setPath(request.getDescription(false).replace("uri=", ""));
         responseError.setError("Duplicate Key Error");
         responseError.setMessage(e.getMessage());
 
-        return responseError;
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(responseError);
     }
+
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public ResponseEntity<ErrorResponse> handleDataIntegrityViolation(
+            DataIntegrityViolationException e,
+            WebRequest request
+    ) {
+        ErrorResponse response = new ErrorResponse();
+        response.setTimestamp(Instant.now());
+        response.setStatus(HttpStatus.CONFLICT.value());
+        response.setPath(request.getDescription(false).replace("uri=", ""));
+        response.setError("Duplicate Key Error");
+        response.setMessage("Resource already exists");
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
+    }
+
 
     /*
      * Handle Internal Server errors (500)
@@ -202,7 +244,7 @@ public class GlobalExceptionHandler {
      * @return responseError
      * */
 //    @ExceptionHandler(Exception.class)
-//    public ErrorResponse handleException(Exception e, WebRequest request) {
+//    public ResponseEntity<ErrorResponse> handleException(Exception e, WebRequest request) {
 //        ErrorResponse responseError = new ErrorResponse();
 //        responseError.setTimestamp(new Date());
 //        responseError.setStatus(HttpStatus.INTERNAL_SERVER_ERROR.value());
@@ -215,13 +257,13 @@ public class GlobalExceptionHandler {
 
     // ----------------- PRIVATE METHODS FOR VALIDATION HANDLING ----------------
 
-    private ErrorResponse handleMissingServletRequestParameterException(MissingServletRequestParameterException e, ErrorResponse errorResponse) {
+    private ResponseEntity<ErrorResponse> handleMissingServletRequestParameterException(MissingServletRequestParameterException e, ErrorResponse errorResponse) {
         errorResponse.setMessage("Missing required parameter: " + e.getParameterName());
         errorResponse.setError("Invalid Parameter");
-        return errorResponse;
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse);
     }
 
-    private ErrorResponse handleConstraintViolationException(ConstraintViolationException e, ErrorResponse errorResponse) {
+    private ResponseEntity<ErrorResponse> handleConstraintViolationException(ConstraintViolationException e, ErrorResponse errorResponse) {
         errorResponse.setMessage("Validation Failed");
         errorResponse.setError("Invalid parameter");
         List<String> errors = e.getConstraintViolations()
@@ -230,10 +272,10 @@ public class GlobalExceptionHandler {
                 .toList();
         errorResponse.setErrors(errors);
 
-        return errorResponse;
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse);
     }
 
-    private ErrorResponse handleMethodArgumentNotValidException(MethodArgumentNotValidException e, ErrorResponse errorResponse) {
+    private ResponseEntity<ErrorResponse> handleMethodArgumentNotValidException(MethodArgumentNotValidException e, ErrorResponse errorResponse) {
         errorResponse.setMessage("Validation Failed");
         errorResponse.setError("Invalid Payload");
         List<String> errors = e.getBindingResult().getFieldErrors()
@@ -242,14 +284,14 @@ public class GlobalExceptionHandler {
                 .toList();
         errorResponse.setErrors(errors);
 
-        return errorResponse;
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse);
     }
 
-    private ErrorResponse handleIllegalArgumentException(IllegalArgumentException e, ErrorResponse errorResponse) {
+    private ResponseEntity<ErrorResponse> handleIllegalArgumentException(IllegalArgumentException e, ErrorResponse errorResponse) {
         errorResponse.setMessage(e.getMessage());
         errorResponse.setError("Invalid Argument");
 
-        return errorResponse;
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse);
     }
 
 

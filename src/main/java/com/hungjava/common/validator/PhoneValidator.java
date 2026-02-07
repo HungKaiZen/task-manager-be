@@ -1,16 +1,30 @@
 package com.hungjava.common.validator;
 
-import jakarta.validation.Constraint;
-import jakarta.validation.Payload;
+import com.google.i18n.phonenumbers.NumberParseException;
+import com.google.i18n.phonenumbers.PhoneNumberUtil;
+import com.google.i18n.phonenumbers.Phonenumber;
+import jakarta.validation.ConstraintValidator;
+import jakarta.validation.ConstraintValidatorContext;
 
-import java.lang.annotation.*;
+public class PhoneValidator implements ConstraintValidator<PhoneNumber, String> {
+    private static final PhoneNumberUtil  phoneUtil = PhoneNumberUtil.getInstance();
 
-@Documented
-@Retention(RetentionPolicy.RUNTIME)
-@Constraint(validatedBy = PhoneNumber.class)
-@Target({ElementType.FIELD, ElementType.METHOD, ElementType.PARAMETER, ElementType.CONSTRUCTOR})
-public @interface PhoneValidator {
-    String message() default "Invalid phone number";
-    Class<?>[] groups() default {};
-    Class<? extends Payload>[] payload() default {};
+    private String region;
+
+    @Override
+    public void initialize(PhoneNumber annotation) {
+        this.region = annotation.region();
+    }
+
+    @Override
+    public boolean isValid(String value, ConstraintValidatorContext context) {
+        if(value == null) return false;
+
+        try {
+            Phonenumber.PhoneNumber phoneNumber = phoneUtil.parse(value, region);
+            return phoneUtil.isValidNumber(phoneNumber);
+        } catch (NumberParseException e) {
+            return false;
+        }
+    }
 }

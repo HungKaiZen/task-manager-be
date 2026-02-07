@@ -1,8 +1,8 @@
 package com.hungjava.auth.repository;
 
-import com.hungjava.common.constants.TokenStatus;
-import com.hungjava.auth.entity.TrustedDeviceEntity;
-import com.hungjava.user.entity.model.UserEntity;
+import com.hungjava.auth.domain.enums.TokenStatus;
+import com.hungjava.auth.domain.entity.TrustedDeviceEntity;
+import com.hungjava.user.domain.entity.UserEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -14,13 +14,26 @@ import java.time.Instant;
 import java.util.Optional;
 
 public interface TrustedDeviceRepository extends JpaRepository<TrustedDeviceEntity, Long> {
-    Optional<TrustedDeviceEntity> findByUserAndDeviceHashAndTokenStatus(UserEntity user, String deviceHash, TokenStatus tokenStatus);
+
+    Optional<TrustedDeviceEntity> findByUserAndDeviceHash(UserEntity user, String deviceHash);
 
     Optional<TrustedDeviceEntity> findTopByDeviceHashOrderByExpireAtDesc(String deviceHash);
+
+    Optional<TrustedDeviceEntity> findByUserAndDeviceHashAndTokenStatus(
+            UserEntity user,
+            String deviceHash,
+            TokenStatus status
+    );
+
+    default Optional<TrustedDeviceEntity> findActiveDevice(UserEntity user, String deviceHash) {
+        return findByUserAndDeviceHashAndTokenStatus(user, deviceHash, TokenStatus.ACTIVE);
+    }
+
 
     @Modifying
     @Query("UPDATE TrustedDeviceEntity t SET t.tokenStatus = 'REVOKED' WHERE  t.deviceHash = :deviceHash AND t.tokenStatus = 'INACTIVE'")
     void revokeInactiveTokenByDeviceHash(@Param("deviceHash") String deviceHash);
+
 
     @Modifying
     @Transactional(propagation = Propagation.REQUIRES_NEW) // Transaction này áp dụng cho query này và COMMIT nó.

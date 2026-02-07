@@ -1,30 +1,30 @@
 package com.hungjava.auth.service.impl;
 
+import com.hungjava.auth.domain.enums.ExpirationType;
+import com.hungjava.auth.presentation.dto.*;
+import com.hungjava.auth.repository.RefreshTokenRepository;
 import com.hungjava.auth.service.*;
-import com.hungjava.common.util.CookieUtil;
-import com.hungjava.common.util.TokenHashUtil;
-import com.hungjava.common.util.TokenGeneratorUtil;
-import com.hungjava.common.constants.TokenStatus;
-import com.hungjava.common.constants.TokenType;
-import com.hungjava.common.service.EmailService;
-import com.hungjava.common.context.DeviceInfo;
-import com.hungjava.auth.dto.LoginRequest;
-import com.hungjava.auth.dto.TokenResponse;
-import com.hungjava.common.exception.LockedException;
-import com.hungjava.common.exception.SessionRevokedException;
-import com.hungjava.auth.entity.RefreshTokenEntity;
-import com.hungjava.auth.entity.TrustedDeviceEntity;
-import com.hungjava.infrastructure.jwt.JwtService;
-import com.hungjava.user.entity.model.UserEntity;
-import com.hungjava.common.util.LockStatus;
-import com.hungjava.common.exception.VerificationException;
-import com.hungjava.common.context.RequestContext;
+import com.hungjava.auth.util.CookieUtil;
+import com.hungjava.auth.util.ExpirationTimeProvider;
+import com.hungjava.auth.util.TokenHashUtil;
+import com.hungjava.auth.util.TokenGeneratorUtil;
+import com.hungjava.auth.domain.enums.TokenStatus;
+import com.hungjava.auth.domain.enums.TokenType;
+import com.hungjava.common.exception.*;
+import com.hungjava.mail.EmailService;
+import com.hungjava.auth.domain.entity.RefreshTokenEntity;
+import com.hungjava.auth.domain.entity.TrustedDeviceEntity;
+import com.hungjava.auth.security.jwt.JwtService;
+import com.hungjava.user.domain.entity.Role;
+import com.hungjava.user.domain.entity.UserEntity;
+import com.hungjava.user.domain.entity.UserHasRole;
+import com.hungjava.user.domain.enums.UserStatus;
 import com.hungjava.user.service.UserService;
+import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -44,9 +44,10 @@ import java.util.concurrent.ThreadLocalRandom;
 @RequiredArgsConstructor
 @Slf4j(topic = "AUTHENTICATION SERVICE")
 public class AuthServiceImpl implements AuthService {
-    @Value("${app.frontend-url}")
-    private String appUrl;
     private final TokenHashUtil tokenHashUtil;
+    private final ExpirationTimeProvider expirationTimeProvider;
+
+
     private final JwtService jwtService;
     private final UserService userService;
     private final EmailService emailService;
@@ -54,182 +55,73 @@ public class AuthServiceImpl implements AuthService {
     private final TrustedDeviceService trustedDeviceService;
     private final VerificationAttemptService vAttemptService;
     private final AuthenticationManager authenticationManager;
+    private final RefreshTokenRepository refreshTokenRepository;
 
     @Override
-    @Transactional
-    public TokenResponse getAccessToken(LoginRequest loginRequest, RequestContext ctx, HttpServletResponse response) {
-        log.info("get access token");
+    public TokenResponse authenticateAndIssueTokens(LoginRequest loginRequest, DeviceInfo deviceInfo, HttpServletResponse response) {
+        log.info("Get access token.");
 
-        Authentication authentication;
-        try {
-            authentication = authenticationManager.authenticate(
-                    new UsernamePasswordAuthenticationToken(loginRequest.getUsername(), loginRequest.getPassword())
+        UserEntity user = loadAndValidateAccount(loginRequest.getUsername());
+
+        authenticateCredential(loginRequest, user);
+
+        DeviceAuthResult deviceAuthResult = authorizeDevice(user, deviceInfo);
+
+        if (!deviceAuthResult.trusted()) {
+            throw new DeviceVerificationRequiredException(
+                    "Please verify your new device via email"
             );
-
-            UserEntity userEntity = userService.getUserByUsername(loginRequest.getUsername());
-            if(userEntity != null && vAttemptService.isLocked(userEntity)) {
-                long remain = vAttemptService.getRemainingLockSeconds(userEntity);
-                throw new LockedException("Account is locked. Try again in " + remain + " seconds", remain);
-            }
-            UserEntity successFulUser = getUserByUsername(authentication.getName());
-            vAttemptService.resetLoginAttempt(successFulUser);
-        }catch (BadCredentialsException | DisabledException e) {
-            log.warn("Authentication failed for username: {}", loginRequest.getUsername());
-
-            // delay
-            try {
-                Thread.sleep(ThreadLocalRandom.current().nextInt(100, 200));
-            } catch (InterruptedException ignored) {}
-
-            LockStatus lockStatus = vAttemptService.handleFailedLogin(loginRequest.getUsername());
-            if (lockStatus.isLocked()) {
-                long remain  = lockStatus.remainingSeconds();
-                throw new LockedException("Account is locked due to too many failed attempts. Try again in " + remain + " seconds", remain);
-            }
-
-            if (e instanceof DisabledException) {
-                throw new AccessDeniedException("Account is disabled");
-            }
-            throw new BadCredentialsException("Incorrect username or password");
         }
 
-
-        String username = authentication.getName();
-        UserEntity user = getUserByUsername(username);
-
-        DeviceInfo device = DeviceInfo.fromContext(ctx);
-
-        log.info("Detected device: {} for user: {} from IP: {}", device.deviceName(), username, device.ipAddress());
-
-
-        // check if device is trusted
-        TrustedDeviceEntity trustedDeviceOpt = trustedDeviceService.getByUserAndDeviceAndTokenStatus(user, device.deviceHash(), TokenStatus.ACTIVE);
-
-        if (trustedDeviceOpt == null) {
-            log.info("New device detected for user {}:  {}", username, device.deviceHash());
-
-            // Generate verification code
-            String verificationCode = TokenGeneratorUtil.generateVerificationCode();
-            Instant expireAt = Instant.now().plus(15, ChronoUnit.MINUTES);
-
-            TrustedDeviceEntity newDevice = new TrustedDeviceEntity(
-                    device.deviceHash(),
-                    device.ipAddress(),
-                    device.contextHash(),
-                    TokenStatus.INACTIVE,
-                    tokenHashUtil.hash(verificationCode),
-                    expireAt,
-                    false,
-                    0,
-                    null,
-                    null,
-                    null,
-                    user
-            );
-            trustedDeviceService.saveTrustedDevice(newDevice);
-
-            // Send verification email
-            emailService.sendVerifyNewDevice(user.getEmail(), device.deviceName(), device.ipAddress(), device.zone(), Instant.now(), verificationCode);
-
-            return TokenResponse.builder()
-                    .status("DEVICE_VERIFICATION_REQUIRED")
-                    .message("Please verify your new device via email")
-                    .build();
-        }
-
-        // Device verified -> proceed with JWT
-        List<String> authorities = authentication.getAuthorities()
-                .stream()
-                .map(GrantedAuthority::getAuthority)
-                .toList();
-
-        String accessToken = jwtService.generateAccessToken(username, authorities);
-        String refreshToken = jwtService.generateRefreshToken(username, authorities);
-        Instant refreshTokenExpiry = Instant.now().plus(14, ChronoUnit.DAYS);
-
-        // Revoke old refresh tokens for this device
-        refreshTokenService.revokeOldToken(user, device.deviceHash());
-
-        // save new refresh token
-        refreshTokenService.createRefreshToken(user, device.deviceHash(), refreshToken, refreshTokenExpiry, device.ipAddress());
-
-        // Add refresh token to HttpOnly cookie
-        CookieUtil.addRefreshTokenToCookie(refreshToken, response);
-
-        // Send alert email if this is first verified login from this device
-        if (!trustedDeviceOpt.isAlertSent() && trustedDeviceOpt.getTokenStatus() == TokenStatus.ACTIVE) {
-            emailService.sendDeviceAlert(
-                    user.getEmail(),
-                    device.deviceName(),
-                    device.ipAddress(),
-                    device.zone(),
-                    Instant.now(),
-                    appUrl
-            );
-            trustedDeviceOpt.setAlertSent(true);
-            trustedDeviceService.saveTrustedDevice(trustedDeviceOpt);
-        }
-
-        log.info("Uer {} logged in successfully from device {}", username, device.deviceHash());
-
-        return TokenResponse.builder()
-                .accessToken(accessToken)
-                .build();
+        return issueTokens(user, deviceInfo, response);
     }
 
+
     @Override
     @Transactional
-    public TokenResponse refreshAccessToken(RequestContext ctx, HttpServletRequest request, HttpServletResponse response) {
+    public TokenResponse refreshAccessToken(DeviceInfo deviceInfo, HttpServletRequest request, HttpServletResponse response) {
         log.info("refresh access token");
 
         String refreshToken = CookieUtil.getRefreshTokenFromCookie(request);
         if (refreshToken == null) {
-            log.warn("Refresh token is null");
-            throw new BadCredentialsException("No refresh token found - already logged out");
+            throw new InvalidTokenException("Refresh token missing");
         }
 
-        // ✅ Detect device
-        String deviceName = ctx.getDeviceName();              // Windows - Chrome
-        String deviceHash = ctx.getDeviceHash(); // fingerprint
-        String contextHash = ctx.getContextHash(); // suspicious context
-        String ipAddress = ctx.getIpAddress();                // IP thật
+        Claims claims = jwtService.extractAllClaims(refreshToken, TokenType.REFRESH_TOKEN);
 
-        try {
-            String username = jwtService.extractUsername(refreshToken, TokenType.REFRESH_TOKEN);
-            UserEntity user = getUserByUsername(username);
+        String jti = claims.getId();
+        String username = claims.getSubject();
+        UserEntity user = getUserByUsername(username);
 
-            // check hash refresh token in db
-            boolean validRefreshToken = refreshTokenService.validateRefreshToken(user, deviceHash, refreshToken);
-//            if (!validRefreshToken) {
-//                throw new BadCredentialsException("Invalid refresh token. Please try login again");
-//            }
-            if (!validRefreshToken) {
-                throw new SessionRevokedException("SESSION_REVOKED");
-            }
+        RefreshTokenEntity storedToken = refreshTokenRepository.findByJti(jti)
+                .orElseThrow(() -> new InvalidTokenException("Refresh token not recognized"));
 
-            // revoke old refresh token
-            refreshTokenService.revokeOldToken(user, deviceHash);
-
-            List<String> authorities = user.getAuthorities()
-                    .stream()
-                    .map(GrantedAuthority::getAuthority)
-                    .toList();
-
-            String newAccessToken = jwtService.generateAccessToken(username, authorities);
-            String newRefreshToken = jwtService.generateRefreshToken(username, authorities);
-
-            Instant expiresAt = Instant.now().plus(14, ChronoUnit.DAYS);
-            refreshTokenService.createRefreshToken(user, deviceHash, newRefreshToken, expiresAt, ipAddress);
-
-            CookieUtil.addRefreshTokenToCookie(newRefreshToken, response);
-
-            return TokenResponse.builder()
-                    .accessToken(newAccessToken)
-                    .build();
-        }catch (Exception e) {
-            log.error("Failed to refresh access token: {}", e.getMessage());
-            throw new BadCredentialsException("Failed to refresh access token");
+        if (storedToken.getTokenStatus() == TokenStatus.REVOKED) {
+            log.warn("Refresh token reuse detected for user {}", username);
+            refreshTokenService.revokeAllTokenForUser(user);
+            throw new ReuseDetectedException("Refresh token reuse detected");
         }
+
+
+        // revoke old refresh token
+        refreshTokenService.revokeTokenForUserAndDevice(user, deviceInfo.deviceHash());
+
+        List<String> authorities = getAuthorities(user);
+
+        String newAccessToken = jwtService.generateAccessToken(username, authorities);
+
+        RefreshTokenResult newRefreshToken = jwtService.generateRefreshToken(username);
+
+
+        TokenTime tokenTime = expirationTimeProvider.nowPlus(ExpirationType.REFRESH_TOKEN);
+
+        refreshTokenService.createRefreshToken(user, newRefreshToken.token(), newRefreshToken.jti(), tokenTime.expiresAt(), deviceInfo);
+
+        CookieUtil.addRefreshTokenToCookie(newRefreshToken.token(), response);
+
+        return TokenResponse.builder()
+                .accessToken(newAccessToken)
+                .build();
     }
 
 
@@ -249,7 +141,7 @@ public class AuthServiceImpl implements AuthService {
             String username = jwtService.extractUsername(rawRefreshToken, TokenType.REFRESH_TOKEN);
             UserEntity user = getUserByUsername(username);
             String deviceHash = ctx.getDeviceHash();
-            refreshTokenService.revokeOldToken(user, deviceHash);
+            refreshTokenService.revokeTokenForUserAndDevice(user, deviceHash);
 
             CookieUtil.removeRefreshTokenFromCookie(response);
             log.info("Logged out successfully from device {}", username);
@@ -276,7 +168,7 @@ public class AuthServiceImpl implements AuthService {
 
         List<RefreshTokenEntity> tokens = refreshTokenService.getRefreshTokenEntities(user);
         tokens.forEach(token -> {
-            refreshTokenService.revokeOldToken(user);
+            refreshTokenService.revokeAllTokenForUser(user);
 
         });
         CookieUtil.removeRefreshTokenFromCookie(response);
@@ -297,13 +189,23 @@ public class AuthServiceImpl implements AuthService {
                 .getTopByDeviceHashOrderByExpireAtDesc(deviceHash);
 
 
-        // --- Rate Limiting/Locking Check (MUST come early) ---
-        // is locked
-        if (trustedDevice.getLockedUntil() != null && trustedDevice.getLockedUntil().isAfter(Instant.now())) {
-            long remain = ChronoUnit.SECONDS.between(Instant.now(), trustedDevice.getLockedUntil());
-            throw new LockedException("Too many invalid attempts. Please try again in " + remain + " seconds", remain);
+        if (trustedDevice.isLocked()) {
+            long remainMinutes = vAttemptService.remainLockedMinutes(trustedDevice.getLockedUntil());
+            throw new LockedException("Too many invalid attempts. Please try again in " + remainMinutes + " minutes", remainMinutes);
         }
         // --- End Rate Limiting Check ---
+
+
+        // Delay random (for timing attack mitigation)
+        fakeDelay();
+
+        // --- CRITICAL STEP: Verification Code Mismatch/Invalid Code ---
+        if (!tokenHashUtil.matches(code, trustedDevice.getVerificationCode())) {
+            vAttemptService.increaseAttemptAndLock(trustedDevice);
+            throw new VerificationException("Verification code in correct");
+        }
+        // --- End Code Mismatch Logic ---
+
 
         // --- Status Checks (These throw an error but DO NOT trigger the lock logic yet) ---
         // is revoked
@@ -314,7 +216,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         // is expired (Only checking INACTIVE tokens since ACTIVE tokens don't expire)
-        if (trustedDevice.getTokenStatus().equals(TokenStatus.INACTIVE) && trustedDevice.getExpireAt().isBefore(Instant.now())) {
+        if (trustedDevice.getTokenStatus().equals(TokenStatus.INACTIVE) && trustedDevice.isExpired()) {
             throw new VerificationException("Verification code expired");
         }
 
@@ -330,19 +232,8 @@ public class AuthServiceImpl implements AuthService {
         // --- End Status Checks ---
 
 
-        // Delay random (for timing attack mitigation)
-        try {
-            Thread.sleep(ThreadLocalRandom.current().nextInt(200, 800));
-        } catch (InterruptedException ignored) {}
-
-        // --- CRITICAL STEP: Verification Code Mismatch/Invalid Code ---
-        if (!tokenHashUtil.matches(code, trustedDevice.getVerificationCode())) {
-            vAttemptService.lockDevice(trustedDevice);
-        }
-        // --- End Code Mismatch Logic ---
-
         // --- SUCCESS LOGIC ---
-        vAttemptService.activeDevice(trustedDevice);
+        trustedDeviceService.activeDevice(trustedDevice);
 
         // Revoke any *other* inactive tokens for this device/user pair (good practice)
         trustedDeviceService.revokeInactiveTokenByDeviceHash(deviceHash);
@@ -353,10 +244,143 @@ public class AuthServiceImpl implements AuthService {
     }
 
 
+    //================================== Helper method =========================================//
+
+
     private UserEntity getUserByUsername(String username) {
         return userService.getUserByUsername(username);
     }
 
+    private void fakeDelay() {
+        try {
+            Thread.sleep(ThreadLocalRandom.current().nextInt(100, 200));
+        } catch (InterruptedException ignored) {
+        }
+    }
+
+    private List<String> getAuthorities(UserEntity user) {
+        return user.getAuthorities()
+                .stream()
+                .map(GrantedAuthority::getAuthority)
+                .toList();
+    }
+
+
+    private void authenticateCredential(LoginRequest request, UserEntity user) {
+        Authentication authentication;
+        try {
+            authentication = authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(request.getUsername(), request.getPassword())
+            );
+
+            user.resetFailAttempts();
+
+        } catch (BadCredentialsException | DisabledException e) {
+
+            fakeDelay();
+
+            LockStatus lockStatus = vAttemptService.handleFailedLogin(request.getUsername());
+            if (lockStatus.isLocked()) {
+                throw new LockedException(
+                        "Account is locked due to too many failed attempts. Try again in "
+                                + lockStatus.remainingMinutes() + " minutes",
+                        lockStatus.remainingMinutes());
+            }
+
+            if (e instanceof DisabledException) {
+                throw new AccessDeniedException("Account is disables");
+            }
+
+            throw new BadCredentialsException("Incorrect username or password");
+        }
+    }
+
+
+    private UserEntity loadAndValidateAccount(String username) {
+
+        // load user for login
+        UserEntity user = userService.getUserForLogin(username);
+        if (user == null) {
+            fakeDelay();
+
+            throw new BadCredentialsException("Incorrect username or password");
+        }
+
+        // check lock
+        if (user.isLocked()) {
+            long remainLockedMinutes = vAttemptService.remainLockedMinutes(user.getLockedUntil());
+
+            throw new LockedException(
+                    "Account is locked. Try again in " + remainLockedMinutes + " minutes ", remainLockedMinutes
+            );
+        }
+
+        // check account status
+        if (user.getUserStatus().equals(UserStatus.BANNED)) {
+            throw new AccessDeniedException("Account is disables");
+        }
+
+        return user;
+    }
+
+    private DeviceAuthResult authorizeDevice(UserEntity user, DeviceInfo deviceInfo) {
+        TrustedDeviceEntity trustedDevice = trustedDeviceService.getActiveDevice(user, deviceInfo.deviceHash());
+
+        if (trustedDevice != null) {
+            return DeviceAuthResult.trustedDevice();
+        }
+
+
+        log.info("New device detected for user {}: {}", user.getUsername(), deviceInfo.deviceHash());
+
+        String rawCode = TokenGeneratorUtil.generateVerificationCode();
+        String hashedCode = tokenHashUtil.hash(rawCode);
+
+        TokenTime tokenTime = expirationTimeProvider.nowPlus(ExpirationType.DEVICE_VERIFICATION);
+
+
+        TrustedDeviceEntity newDevice = TrustedDeviceEntity.newInactiveDevice(user, deviceInfo, hashedCode, tokenTime.expiresAt());
+        trustedDeviceService.save(newDevice);
+
+        // send verification email
+        emailService.sendVerifyNewDevice(user.getEmail(), deviceInfo, tokenTime.issuedAt(), rawCode);
+
+
+        return DeviceAuthResult.verificationRequired();
+    }
+
+    private TokenResponse issueTokens(UserEntity user, DeviceInfo deviceInfo, HttpServletResponse response) {
+
+        List<String> authorities = getAuthorities(user);
+
+        String accessToken = jwtService.generateAccessToken(user.getUsername(), authorities);
+
+        RefreshTokenResult refreshToken = jwtService.generateRefreshToken(user.getUsername());
+
+        TokenTime tokenTime = expirationTimeProvider.nowPlus(ExpirationType.REFRESH_TOKEN);
+
+        // Revoke old refresh token for this device
+        refreshTokenService.revokeTokenForUserAndDevice(user, deviceInfo.deviceHash());
+
+        // save NEW refresh token JTI
+
+        refreshTokenService.createRefreshToken(user, refreshToken.token(), refreshToken.jti(), tokenTime.expiresAt(), deviceInfo);
+
+        // Add refresh token to HttpOnly cookie
+        CookieUtil.addRefreshTokenToCookie(refreshToken.token(), response);
+
+        // Send alert email if this is first verified login form this device
+        trustedDeviceService.markAlertSentIfNeeded(user, deviceInfo);
+
+        log.info("User {} logged in from device {}",
+                user.getUsername(),
+                deviceInfo.deviceHash());
+
+
+        return TokenResponse.builder()
+                .accessToken(accessToken)
+                .build();
+    }
 
 
 }

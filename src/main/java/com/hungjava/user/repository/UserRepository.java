@@ -1,6 +1,6 @@
 package com.hungjava.user.repository;
 
-import com.hungjava.user.entity.model.UserEntity;
+import com.hungjava.user.domain.entity.UserEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.Optional;

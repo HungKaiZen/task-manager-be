@@ -1,11 +1,12 @@
 package com.hungjava.auth.service.impl;
 
-import com.hungjava.common.constants.TokenStatus;
-import com.hungjava.auth.entity.RefreshTokenEntity;
-import com.hungjava.user.entity.model.UserEntity;
+import com.hungjava.auth.domain.enums.TokenStatus;
+import com.hungjava.auth.domain.entity.RefreshTokenEntity;
+import com.hungjava.auth.presentation.dto.DeviceInfo;
+import com.hungjava.user.domain.entity.UserEntity;
 import com.hungjava.auth.repository.RefreshTokenRepository;
 import com.hungjava.auth.service.RefreshTokenService;
-import com.hungjava.common.util.TokenHashUtil;
+import com.hungjava.auth.util.TokenHashUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -28,11 +29,11 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     * */
     @Override
     @Transactional
-    public RefreshTokenEntity createRefreshToken(UserEntity user, String deviceHash, String rowToken, Instant expiry, String ipAddress) {
+    public RefreshTokenEntity createRefreshToken(UserEntity user, String rowToken, String jti, Instant expiry, DeviceInfo deviceInfo) {
         log.info("create refresh token");
         // hash token
         String tokenHash = tokenHashUtil.hash(rowToken);
-        RefreshTokenEntity existing = getRefreshTokenEntityByUserAndDeviceHashAndTokenStatus(user, deviceHash, TokenStatus.ACTIVE);
+        RefreshTokenEntity existing = getRefreshTokenEntityByUserAndDeviceHashAndTokenStatus(user, deviceInfo.deviceHash(), TokenStatus.ACTIVE);
         if (existing != null) {
             existing.setTokenStatus(TokenStatus.REVOKED);
             refreshTokenRepository.save(existing);
@@ -40,11 +41,12 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
 
         RefreshTokenEntity newRefreshToken = new RefreshTokenEntity();
         newRefreshToken.setUser(user);
-        newRefreshToken.setDeviceHash(deviceHash);
+        newRefreshToken.setDeviceHash(deviceInfo.deviceHash());
         newRefreshToken.setTokenHash(tokenHash);
         newRefreshToken.setExpiryDate(expiry);
-        newRefreshToken.setIpAddress(ipAddress);
+        newRefreshToken.setIpAddress(deviceInfo.ipAddress());
         newRefreshToken.setTokenStatus(TokenStatus.ACTIVE);
+        newRefreshToken.setJti(jti);
 
         return refreshTokenRepository.save(newRefreshToken);
     }
@@ -57,6 +59,11 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     @Override
     public List<RefreshTokenEntity> getRefreshTokenEntityByUserAndAndStatus(UserEntity user, TokenStatus status) {
         return refreshTokenRepository.findByUserAndTokenStatus(user, status);
+    }
+
+    @Override
+    public RefreshTokenEntity getRefreshTokenByJti(String jti) {
+        return null;
     }
 
 
@@ -85,7 +92,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     // ❗ Token rotation: revoke token cũ
     @Override
     @Transactional
-    public void revokeOldToken(UserEntity user, String deviceHash) {
+    public void revokeTokenForUserAndDevice(UserEntity user, String deviceHash) {
         log.info("revoke old token");
         refreshTokenRepository.findByUserAndDeviceHashAndTokenStatus(user, deviceHash, TokenStatus.ACTIVE)
                 .ifPresent(refreshToken -> {
@@ -96,7 +103,7 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
     }
 
     @Override
-    public void revokeOldToken(UserEntity user) {
+    public void revokeAllTokenForUser(UserEntity user) {
         log.info("Revoke old token by user");
         refreshTokenRepository.findByUserAndTokenStatus(user, TokenStatus.ACTIVE)
                         .forEach(refreshToken -> {

@@ -1,24 +1,19 @@
 package com.hungjava.auth.service;
 
-import com.hungjava.auth.entity.TrustedDeviceEntity;
-import com.hungjava.user.entity.model.UserEntity;
-import com.hungjava.common.util.LockStatus;
+import com.hungjava.auth.domain.entity.TrustedDeviceEntity;
+import com.hungjava.user.domain.entity.UserEntity;
+import com.hungjava.auth.presentation.dto.LockStatus;
+
+import java.time.Instant;
 
 public interface VerificationAttemptService {
 
     // LOGIN
     LockStatus handleFailedLogin(String username);
 
-    void resetLoginAttempt(UserEntity user);
-
-    boolean isLocked(UserEntity user);
-
-    long getRemainingLockSeconds(UserEntity user);
-
     // DEVICE
-    int lockDevice(TrustedDeviceEntity device);
+    void increaseAttemptAndLock(TrustedDeviceEntity trustedDevice);
 
-    void activeDevice(TrustedDeviceEntity device);
-
+    long remainLockedMinutes(Instant expiredAt);
 
 }

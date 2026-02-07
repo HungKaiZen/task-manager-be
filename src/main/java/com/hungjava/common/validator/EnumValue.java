@@ -1,24 +1,24 @@
 package com.hungjava.common.validator;
 
-import jakarta.validation.ConstraintValidator;
-import jakarta.validation.ConstraintValidatorContext;
+import jakarta.validation.Constraint;
+import jakarta.validation.Payload;
 
-import java.util.List;
-import java.util.stream.Stream;
+import java.lang.annotation.*;
 
-public class EnumValue implements ConstraintValidator<EnumValueValidator, CharSequence> {
-    private List<String> acceptedValues;
+@Documented
+@Retention(RetentionPolicy.RUNTIME)
+@Constraint(validatedBy = EnumValueValidator.class)
+@Target({ElementType.FIELD, ElementType.PARAMETER})
+public @interface EnumValue {
+
+    Class<? extends Enum<?>> enumClass();
+
+    boolean ignoreCase() default true;
+
+    String message() default "Invalid value. Allowed values: {allowedValues}";
 
 
-    @Override
-    public void initialize(EnumValueValidator enumValueValidator) {
-        acceptedValues = Stream.of(enumValueValidator.enumClass().getEnumConstants())
-                .map(Enum::name)
-                .toList();
-    }
+    Class<?>[] groups() default {};
+    Class<? extends Payload>[] payload() default {};
 
-    @Override
-    public boolean isValid(CharSequence value, ConstraintValidatorContext context) {
-        return value == null || acceptedValues.contains(value.toString().toUpperCase());
-    }
 }

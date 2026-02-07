@@ -1,21 +1,21 @@
 package com.hungjava.auth.service;
 
-import com.hungjava.auth.dto.LoginRequest;
-import com.hungjava.auth.dto.TokenResponse;
-import com.hungjava.common.context.RequestContext;
+import com.hungjava.auth.presentation.dto.DeviceInfo;
+import com.hungjava.auth.presentation.dto.LoginRequest;
+import com.hungjava.auth.presentation.dto.TokenResponse;
+import com.hungjava.auth.presentation.dto.RequestContext;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 public interface AuthService {
-    TokenResponse getAccessToken(LoginRequest loginRequest, RequestContext ctx, HttpServletResponse response);
+    TokenResponse authenticateAndIssueTokens (LoginRequest loginRequest, DeviceInfo deviceInfo, HttpServletResponse response);
 
-    TokenResponse refreshAccessToken(RequestContext ctx, HttpServletRequest request, HttpServletResponse response);
+    TokenResponse refreshAccessToken(DeviceInfo deviceInfo, HttpServletRequest request, HttpServletResponse response);
 
     String logout(RequestContext ctx, HttpServletRequest request, HttpServletResponse response);
 
     String logoutAllDevices(RequestContext ctx, HttpServletRequest request, HttpServletResponse response);
 
     String verifyDevice(RequestContext ctx, String code, HttpServletRequest request);
-
 
 }

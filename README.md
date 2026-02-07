@@ -33,3 +33,17 @@
    }
 
    – Truy cập Backend service để test các API
+
+
+
+
+
+
+
+// to do list
+// refactor flow login, luu jti vao database
+// refactor flow trusted device
+//    - them filed device hash vao table : cung mot user nhung co nhieu device -> khong biet code cua device nao de xoa
+//    - truoc khi tao mot verification code moi thi xoa code cu theo user va device hash
+// refactor flow verify email: ten function chua dung, chua dat dung cho
+// refactor re send email

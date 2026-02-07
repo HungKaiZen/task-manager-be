@@ -4,11 +4,11 @@ import lombok.Getter;
 
 @Getter
 public class LockedException extends RuntimeException {
-  private final long remainingSeconds;
+  private final long remainingMinutes;
 
-  public LockedException(String message, long remainingSeconds) {
+  public LockedException(String message, long remainingMinutes) {
     super(message);
-    this.remainingSeconds = remainingSeconds;
+    this.remainingMinutes = remainingMinutes;
   }
 
 
